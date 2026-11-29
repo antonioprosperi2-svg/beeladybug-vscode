@@ -1,6 +1,6 @@
 # BeeLadybug
 
-BeeLadybug for VS Code opens an inspector panel. The command asks for a page URL (the default is `http://127.0.0.1:5500`), shows that page in an iframe, and loads `media/beeladybug.js` in the same webview.
+BeeLadybug for VS Code opens an inspector panel. The command asks for a page URL (the default is `http://127.0.0.1:5500`), shows that page in an iframe, and loads `media/beeladybug.js` in the same webview
 
 `media/beeladybug.js` is a placeholder. Replace it with the BeeLadybug-universal bundle when you have one. The webview only loads scripts that carry the panel nonce, and `localResourceRoots` is limited to the `media/` folder. The framed page must allow being embedded.
 
