@@ -1,5 +1,8 @@
 import { randomBytes } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import * as vscode from 'vscode';
+import { startInspectorProxy, type InspectorProxy } from './proxy';
 
 const DEFAULT_TARGET = 'http://127.0.0.1:5500';
 const VIEW_TYPE = 'beeladybug.inspector';
@@ -25,44 +28,69 @@ export async function openInspector(extensionUri: vscode.Uri): Promise<void> {
 class InspectorPanel {
   private static current: InspectorPanel | undefined;
 
+  private proxy: InspectorProxy | undefined;
+  private disposed = false;
+  private generation = 0;
+
   private constructor(
     private readonly panel: vscode.WebviewPanel,
     private readonly extensionUri: vscode.Uri
   ) {
     this.panel.onDidDispose(() => {
+      this.disposed = true;
+      this.generation += 1;
+      const running = this.proxy;
+      this.proxy = undefined;
       if (InspectorPanel.current === this) {
         InspectorPanel.current = undefined;
       }
+      void running?.close();
     });
   }
 
   public static open(extensionUri: vscode.Uri, target: URL): void {
-    const column = vscode.window.activeTextEditor
-      ? vscode.ViewColumn.Beside
-      : vscode.ViewColumn.One;
+    const column = vscode.window.activeTextEditor ? vscode.ViewColumn.Beside : vscode.ViewColumn.One;
 
     if (InspectorPanel.current) {
       InspectorPanel.current.panel.reveal(column);
-      InspectorPanel.current.render(target);
+      void InspectorPanel.current.show(target);
       return;
     }
 
-    const mediaRoot = vscode.Uri.joinPath(extensionUri, 'media');
     const panel = vscode.window.createWebviewPanel(VIEW_TYPE, 'BeeLadybug', column, {
       enableScripts: true,
-      retainContextWhenHidden: true,
-      localResourceRoots: [mediaRoot]
+      retainContextWhenHidden: true
     });
     const view = new InspectorPanel(panel, extensionUri);
     InspectorPanel.current = view;
-    view.render(target);
+    void view.show(target);
   }
 
-  private render(target: URL): void {
+  private async show(target: URL): Promise<void> {
+    const generation = ++this.generation;
+    let next: InspectorProxy;
+    try {
+      const bundle = await readFile(join(this.extensionUri.fsPath, 'media', 'beeladybug.js'));
+      next = await startInspectorProxy(target, bundle);
+    } catch (error) {
+      if (!this.disposed && generation === this.generation) {
+        const message = error instanceof Error ? error.message : String(error);
+        await vscode.window.showErrorMessage(`BeeLadybug could not start the local proxy. ${message}`);
+      }
+      return;
+    }
+    if (this.disposed || generation !== this.generation) {
+      await next.close();
+      return;
+    }
+    const previous = this.proxy;
+    this.proxy = next;
+    this.render(target, next.origin);
+    await previous?.close();
+  }
+
+  private render(target: URL, proxyOrigin: string): void {
     const nonce = randomBytes(16).toString('base64url');
-    const scriptUri = this.panel.webview.asWebviewUri(
-      vscode.Uri.joinPath(this.extensionUri, 'media', 'beeladybug.js')
-    );
     const csp = [
       "default-src 'none'",
       "base-uri 'none'",
@@ -70,16 +98,23 @@ class InspectorPanel {
       "object-src 'none'",
       `script-src 'nonce-${nonce}'`,
       `style-src 'nonce-${nonce}'`,
-      'frame-src http://127.0.0.1:* http://localhost:*'
+      `frame-src ${proxyOrigin}`
     ].join('; ');
 
     this.panel.webview.html = renderDocument({
       csp,
       nonce,
-      frameSrc: target.href,
-      scriptSrc: scriptUri.toString()
+      frameSrc: frameUrl(proxyOrigin, target)
     });
   }
+}
+
+function frameUrl(proxyOrigin: string, target: URL): string {
+  const framed = new URL(proxyOrigin);
+  framed.pathname = target.pathname;
+  framed.search = target.search;
+  framed.hash = target.hash;
+  return framed.href;
 }
 
 async function requestTargetUrl(): Promise<URL | undefined> {
@@ -117,16 +152,10 @@ function parseHttpUrl(value: string): URL | undefined {
   return url;
 }
 
-function renderDocument(input: {
-  csp: string;
-  nonce: string;
-  frameSrc: string;
-  scriptSrc: string;
-}): string {
+function renderDocument(input: { csp: string; nonce: string; frameSrc: string }): string {
   const csp = escapeHtml(input.csp);
   const nonce = escapeHtml(input.nonce);
   const frameSrc = escapeHtml(input.frameSrc);
-  const scriptSrc = escapeHtml(input.scriptSrc);
   return [
     '<!DOCTYPE html>',
     '<html lang="en">',
@@ -141,8 +170,7 @@ function renderDocument(input: {
     '</style>',
     '</head>',
     '<body>',
-    `<iframe id="beeladybug-target" title="Inspected page" src="${frameSrc}" referrerpolicy="no-referrer" sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-modals"></iframe>`,
-    `<script nonce="${nonce}" src="${scriptSrc}"></script>`,
+    `<iframe id="beeladybug-target" title="Inspected page" src="${frameSrc}" referrerpolicy="no-referrer" sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-modals allow-downloads"></iframe>`,
     '</body>',
     '</html>'
   ].join('\n');
