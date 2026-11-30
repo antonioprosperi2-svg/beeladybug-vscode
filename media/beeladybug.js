@@ -33,9 +33,9 @@
   top: 12px;
   left: 12px;
   width: 360px;
-  min-width: 340px;
-  max-width: 90vw;
-  max-height: 90vh;
+  min-width: min(340px, calc(100vw - 16px));
+  max-width: calc(100vw - 16px);
+  max-height: calc(100vh - 16px);
   resize: both;
   display: flex;
   flex-direction: column;
@@ -319,12 +319,15 @@
   align-items: center;
   flex: 0 0 auto;
   flex-wrap: wrap;
+  max-width: 100%;
+  box-sizing: border-box;
   gap: 6px;
   padding: 8px 18px 8px 10px;
   border-top: 1px solid rgba(255, 59, 78, 0.22);
 }
 .bl-btn {
   appearance: none;
+  max-width: 100%;
   min-height: 28px;
   padding: 6px 10px;
   border-radius: 6px;
@@ -365,6 +368,8 @@
 .bl-providers {
   display: inline-flex;
   align-items: center;
+  flex-wrap: wrap;
+  max-width: 100%;
   gap: 3px;
 }
 .bl-providers:empty {
@@ -373,6 +378,8 @@
 .bl-adapters {
   display: inline-flex;
   align-items: center;
+  flex-wrap: wrap;
+  max-width: 100%;
   gap: 3px;
 }
 .bl-adapters:empty {
@@ -381,6 +388,8 @@
 .bl-hotkeys {
   display: inline-flex;
   align-items: center;
+  flex-wrap: wrap;
+  max-width: 100%;
   gap: 6px;
 }
 .bl-hotkeys:empty {
@@ -515,6 +524,7 @@
 .bl-detail button:hover { background: rgba(255, 255, 255, 0.1); }
 .bl-adapter {
   appearance: none;
+  max-width: 100%;
   min-height: 28px;
   padding: 6px 10px;
   border-radius: 6px;
@@ -625,16 +635,23 @@
       this.#flashTimers = /* @__PURE__ */ new Map();
       this.#wide = false;
       this.#pill = false;
+      this.#preferWide = false;
+      this.#preferPill = false;
+      this.#manualMode = false;
       this.#layoutHeight = null;
       this.#layoutWidth = null;
       this.#layoutLeft = null;
       this.#layoutTop = null;
       this.#drag = null;
       this.#panelObserver = null;
+      this.#viewObserver = null;
       this.#saveTimer = 0;
       this.#onPointerMove = (event) => this.#pointerMove(event);
       this.#onPointerUp = (event) => this.#pointerUp(event);
-      this.#onViewport = () => this.#clampVisible(true);
+      this.#onViewport = () => {
+        this.#applyAutoMode();
+        this.#clampVisible(true);
+      };
     }
     #host;
     #root;
@@ -653,12 +670,16 @@
     #flashTimers;
     #wide;
     #pill;
+    #preferWide;
+    #preferPill;
+    #manualMode;
     #layoutHeight;
     #layoutWidth;
     #layoutLeft;
     #layoutTop;
     #drag;
     #panelObserver;
+    #viewObserver;
     #saveTimer;
     #onPointerMove;
     #onPointerUp;
@@ -846,6 +867,7 @@
       this.#restoreLayout();
       node.appendChild(this.#host);
       this.#mounted = true;
+      this.#applyAutoMode();
       this.#applyChrome();
       this.#clampVisible(false);
       this.#bindDrag();
@@ -876,6 +898,9 @@
       this.#flashAt.clear();
       this.#wide = false;
       this.#pill = false;
+      this.#preferWide = false;
+      this.#preferPill = false;
+      this.#manualMode = false;
       this.#layoutHeight = null;
       this.#layoutWidth = null;
       this.#layoutLeft = null;
@@ -1136,7 +1161,9 @@
     #toggleWide() {
       const panel = this.#els?.panel;
       if (!panel) return;
+      this.#manualMode = true;
       this.#wide = !this.#wide;
+      this.#preferWide = this.#wide;
       const width = Math.min(this.#wide ? PANEL_WIDE : PANEL_COMPACT, this.#widthCap());
       panel.style.width = `${Math.round(width)}px`;
       this.#layoutWidth = Math.round(width);
@@ -1159,7 +1186,10 @@
         this.#syncWideButton();
         return;
       }
-      this.#wide = saved.wide === true;
+      this.#preferWide = saved.wide === true;
+      this.#preferPill = saved.pill === true;
+      this.#manualMode = saved.manual === true || this.#preferWide || this.#preferPill;
+      this.#wide = this.#preferWide;
       let width = Number(saved.width);
       if (!Number.isFinite(width)) width = this.#wide ? PANEL_WIDE : PANEL_COMPACT;
       width = Math.min(Math.max(width, PANEL_MIN_W), this.#widthCap());
@@ -1181,7 +1211,7 @@
         panel.style.top = `${Math.round(top)}px`;
         this.#layoutTop = Math.round(top);
       }
-      this.#pill = saved.pill === true;
+      this.#pill = this.#preferPill;
       this.#syncWideButton();
       this.#syncPillButton();
     }
@@ -1240,10 +1270,11 @@
       const data = {
         width: Math.round(width),
         height: this.#layoutHeight,
-        wide: this.#wide === true,
+        wide: this.#preferWide === true,
         left: Number.isFinite(this.#layoutLeft) ? this.#layoutLeft : 12,
         top: Number.isFinite(this.#layoutTop) ? this.#layoutTop : 12,
-        pill: this.#pill === true
+        pill: this.#preferPill === true,
+        manual: this.#manualMode === true
       };
       try {
         if (typeof localStorage === "undefined") return;
@@ -1254,12 +1285,12 @@
     #widthCap() {
       if (typeof window === "undefined") return PANEL_WIDE;
       const view = Number(window.innerWidth) || PANEL_COMPACT;
-      return Math.max(PANEL_MIN_W, Math.floor(view * 0.9));
+      return Math.max(80, Math.floor(view - 16));
     }
     #heightCap() {
       if (typeof window === "undefined") return 900;
       const view = Number(window.innerHeight) || 400;
-      return Math.max(160, Math.floor(view * 0.9));
+      return Math.max(120, Math.floor(view - 16));
     }
     #bindDrag() {
       const head = this.#root?.querySelector(".bl-head");
@@ -1308,6 +1339,7 @@
       if (!drag || event.pointerId !== drag.id) return;
       const reopen = event.type === "pointerup" && drag.fromPill && !drag.moved;
       this.#stopDrag();
+      if (reopen) this.#manualMode = true;
       this.#rememberLayout();
       if (reopen) this.#setPill(false);
     }
@@ -1325,7 +1357,67 @@
     #watchViewport(on = true) {
       if (typeof window === "undefined") return;
       window.removeEventListener("resize", this.#onViewport);
-      if (on) window.addEventListener("resize", this.#onViewport);
+      if (this.#viewObserver) {
+        this.#viewObserver.disconnect();
+        this.#viewObserver = null;
+      }
+      if (!on) return;
+      window.addEventListener("resize", this.#onViewport);
+      const root = typeof document !== "undefined" ? document.documentElement : null;
+      if (root && typeof ResizeObserver === "function") {
+        this.#viewObserver = new ResizeObserver(() => this.#onViewport());
+        this.#viewObserver.observe(root);
+      }
+    }
+    #applyAutoMode() {
+      if (this.#manualMode || this.#drag || typeof window === "undefined") return;
+      const view = Number(window.innerWidth) || 0;
+      if (view <= 0) return;
+      if (view < 360) {
+        this.#presentMode(this.#preferWide, true);
+        return;
+      }
+      if (view < 600) {
+        this.#presentMode(false, false);
+        return;
+      }
+      this.#presentMode(this.#preferWide, this.#preferPill);
+    }
+    #presentMode(wide, pill) {
+      const panel = this.#els?.panel;
+      if (!panel) return;
+      const wantWide = wide === true;
+      const wantPill = pill === true;
+      const changed = this.#wide !== wantWide || this.#pill !== wantPill;
+      if (wantPill && !this.#pill) {
+        const rect = panel.getBoundingClientRect();
+        if (rect.width >= 80) this.#layoutWidth = Math.round(rect.width);
+        const offset = this.#offsetOf(panel);
+        this.#layoutLeft = Math.round(offset.left);
+        this.#layoutTop = Math.round(offset.top);
+      }
+      this.#wide = wantWide;
+      this.#pill = wantPill;
+      if (!this.#pill) this.#fitToMode(changed);
+      if (!changed) return;
+      this.#applyChrome();
+      const el = this.#pill ? this.#els.pill : panel;
+      const left = Number.isFinite(this.#layoutLeft) ? this.#layoutLeft : 12;
+      const top = Number.isFinite(this.#layoutTop) ? this.#layoutTop : 12;
+      this.#moveEl(el, left, top);
+      this.#syncWideButton();
+      this.#syncPillButton();
+      if (!this.#pill && this.core) this.#paintGraph(this.core.getPrimaryHistory());
+    }
+    #fitToMode(force) {
+      const panel = this.#els?.panel;
+      if (!panel || this.#pill) return;
+      const cap = this.#widthCap();
+      const modeWidth = Math.min(this.#wide ? PANEL_WIDE : PANEL_COMPACT, cap);
+      const current = this.#layoutWidth || modeWidth;
+      const next = Math.round(force ? modeWidth : Math.min(Math.max(current, Math.min(PANEL_MIN_W, cap)), cap));
+      panel.style.width = `${next}px`;
+      this.#layoutWidth = next;
     }
     #setPill(on) {
       const panel = this.#els?.panel;
@@ -1338,6 +1430,8 @@
         this.#layoutTop = Math.round(offset.top);
       }
       this.#pill = on === true;
+      this.#preferPill = this.#pill;
+      this.#manualMode = true;
       this.#applyChrome();
       const el = this.#pill ? this.#els.pill : panel;
       const left = Number.isFinite(this.#layoutLeft) ? this.#layoutLeft : 12;
