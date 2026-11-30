@@ -19,7 +19,17 @@
         "command": "beeladybug.openInspector",
         "title": "BeeLadybug: Open Inspector"
       }
-    ]
+    ],
+    "configuration": {
+      "title": "BeeLadybug",
+      "properties": {
+        "beeladybug.targetUrl": {
+          "type": "string",
+          "default": "http://127.0.0.1:5500",
+          "description": "URL of the page to inspect. Live Server may use a port other than 5500."
+        }
+      }
+    }
   },
   "scripts": {
     "compile": "tsc -p ./",

@@ -125,25 +125,25 @@ function serveBundle(req: IncomingMessage, res: ServerResponse, bundle: Buffer):
 function forward(destination: URL, req: IncomingMessage, body: Buffer): Promise<IncomingMessage> {
   const headers = headersFrom(req.headers, ['host', 'content-length']);
   headers.host = destination.host;
+  headers['accept-encoding'] = 'gzip, deflate, br';
   if (body.length > 0) {
     headers['content-length'] = String(body.length);
   }
-  const request = destination.protocol === 'https:' ? httpsRequest : httpRequest;
+  const isHttps = destination.protocol === 'https:';
   return new Promise((resolve, reject) => {
-    const upstream = request(
-      {
-        protocol: destination.protocol,
-        hostname: destination.hostname,
-        port: destination.port === '' ? undefined : destination.port,
-        method: req.method,
-        path: `${destination.pathname}${destination.search}`,
-        headers
-      },
-      (response) => {
-        upstream.setTimeout(0);
-        resolve(response);
-      }
-    );
+    const options = {
+      protocol: destination.protocol,
+      hostname: destination.hostname,
+      port: destination.port === '' ? undefined : destination.port,
+      method: req.method,
+      path: `${destination.pathname}${destination.search}`,
+      headers
+    };
+    const onResponse = (response: IncomingMessage): void => {
+      upstream.setTimeout(0);
+      resolve(response);
+    };
+    const upstream = isHttps ? httpsRequest(options, onResponse) : httpRequest(options, onResponse);
     upstream.setTimeout(UPSTREAM_TIMEOUT_MS, () => {
       upstream.destroy(new Error('Upstream timed out.'));
     });
@@ -194,7 +194,7 @@ async function deliver(
 function injectInspectorScript(body: Buffer): Buffer {
   const at = findLastBodyClose(body);
   if (at < 0) {
-    return body;
+    return Buffer.concat([body, Buffer.from(SCRIPT_TAG)]);
   }
   return Buffer.concat([body.subarray(0, at), Buffer.from(SCRIPT_TAG), body.subarray(at)]);
 }

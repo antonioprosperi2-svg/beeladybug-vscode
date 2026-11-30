@@ -1,10 +1,12 @@
 import { randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
+import { request as httpRequest } from 'node:http';
+import { request as httpsRequest } from 'node:https';
 import { join } from 'node:path';
 import * as vscode from 'vscode';
 import { startInspectorProxy, type InspectorProxy } from './proxy';
 
-const DEFAULT_TARGET = 'http://127.0.0.1:5500';
+const TARGET_SETTING = 'targetUrl';
 const VIEW_TYPE = 'beeladybug.inspector';
 
 let promptBusy = false;
@@ -117,11 +119,57 @@ function frameUrl(proxyOrigin: string, target: URL): string {
   return framed.href;
 }
 
+function readConfiguredTarget(): URL | undefined {
+  const value = vscode.workspace.getConfiguration('beeladybug').get<string>(TARGET_SETTING);
+  if (typeof value !== 'string' || value.trim() === '') {
+    return undefined;
+  }
+  return parseHttpUrl(value.trim());
+}
+
+async function saveTargetUrl(target: URL): Promise<void> {
+  await vscode.workspace
+    .getConfiguration('beeladybug')
+    .update(TARGET_SETTING, target.href, vscode.ConfigurationTarget.Global);
+}
+
+function canConnect(target: URL): Promise<boolean> {
+  const send = target.protocol === 'https:' ? httpsRequest : httpRequest;
+  return new Promise((resolve) => {
+    const req = send(
+      {
+        protocol: target.protocol,
+        hostname: target.hostname,
+        port: target.port === '' ? undefined : target.port,
+        method: 'GET',
+        path: `${target.pathname}${target.search}`,
+        timeout: 3000
+      },
+      (response) => {
+        response.resume();
+        resolve(true);
+      }
+    );
+    req.on('timeout', () => {
+      req.destroy();
+      resolve(false);
+    });
+    req.on('error', () => resolve(false));
+    req.end();
+  });
+}
+
 async function requestTargetUrl(): Promise<URL | undefined> {
+  const configured = readConfiguredTarget();
+  if (configured && (await canConnect(configured))) {
+    return configured;
+  }
   const entered = await vscode.window.showInputBox({
     title: 'BeeLadybug',
-    prompt: 'URL of the page to inspect',
-    value: DEFAULT_TARGET,
+    prompt: configured
+      ? 'Could not connect. Enter the URL of the page to inspect.'
+      : 'URL of the page to inspect',
+    value: configured?.href ?? '',
     ignoreFocusOut: true,
     validateInput(value: string): string | undefined {
       return parseHttpUrl(value.trim()) ? undefined : 'Enter an absolute http or https URL.';
@@ -130,7 +178,12 @@ async function requestTargetUrl(): Promise<URL | undefined> {
   if (!entered) {
     return undefined;
   }
-  return parseHttpUrl(entered.trim());
+  const parsed = parseHttpUrl(entered.trim());
+  if (!parsed) {
+    return undefined;
+  }
+  await saveTargetUrl(parsed);
+  return parsed;
 }
 
 function parseHttpUrl(value: string): URL | undefined {
