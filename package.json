@@ -13,11 +13,19 @@
     "Other"
   ],
   "main": "./out/src/extension.js",
+  "activationEvents": [
+    "onCommand:beeladybug.openInspector",
+    "onCommand:beeladybug.openCurrentFile"
+  ],
   "contributes": {
     "commands": [
       {
         "command": "beeladybug.openInspector",
         "title": "BeeLadybug: Open Inspector"
+      },
+      {
+        "command": "beeladybug.openCurrentFile",
+        "title": "BeeLadybug: Open Current File"
       }
     ],
     "configuration": {

@@ -27,6 +27,31 @@ export async function openInspector(extensionUri: vscode.Uri): Promise<void> {
   }
 }
 
+export async function openCurrentFile(extensionUri: vscode.Uri): Promise<void> {
+  if (promptBusy) {
+    return;
+  }
+  promptBusy = true;
+  try {
+    const relative = currentHtmlRelative();
+    if (!relative) {
+      await vscode.window.showInformationMessage('Open an HTML file to inspect it with BeeLadybug.');
+      return;
+    }
+    const configured = readConfiguredTarget();
+    const found = await firstReachable(configured);
+    if (!found) {
+      await vscode.window.showErrorMessage('BeeLadybug could not connect to the page URL.');
+      return;
+    }
+    const target = urlWithRelativePath(found.origin, relative);
+    await saveTargetUrl(target);
+    InspectorPanel.open(extensionUri, target);
+  } finally {
+    promptBusy = false;
+  }
+}
+
 class InspectorPanel {
   private static current: InspectorPanel | undefined;
 
@@ -196,12 +221,133 @@ async function rememberTarget(previous: URL | undefined, chosen: URL): Promise<v
   }
 }
 
+function currentHtmlRelative(): string | undefined {
+  const uri = vscode.window.activeTextEditor?.document.uri;
+  if (!uri) {
+    return undefined;
+  }
+  const lower = uri.path.toLowerCase();
+  if (!lower.endsWith('.html') && !lower.endsWith('.htm')) {
+    return undefined;
+  }
+  const folder = vscode.workspace.getWorkspaceFolder(uri);
+  if (!folder) {
+    return undefined;
+  }
+  const relative = vscode.workspace.asRelativePath(uri, false);
+  if (!relative || relative === uri.fsPath) {
+    return undefined;
+  }
+  return relative;
+}
+
+function urlWithRelativePath(origin: string, relative: string): URL {
+  const segments = relative.split(/[/\\]/).filter((segment) => segment.length > 0);
+  const path = segments.map((segment) => encodeURI(segment)).join('/');
+  return new URL(`${origin}/${path}`);
+}
+
+function readStart(target: URL): Promise<string | undefined> {
+  const send = target.protocol === 'https:' ? httpsRequest : httpRequest;
+  return new Promise((resolve) => {
+    const req = send(
+      {
+        protocol: target.protocol,
+        hostname: target.hostname,
+        port: target.port === '' ? undefined : target.port,
+        method: 'GET',
+        path: `${target.pathname}${target.search}`,
+        timeout: 3000
+      },
+      (response) => {
+        const chunks: Buffer[] = [];
+        let size = 0;
+        let settled = false;
+        const finish = (value: string | undefined): void => {
+          if (settled) {
+            return;
+          }
+          settled = true;
+          resolve(value);
+        };
+        response.on('data', (chunk: Buffer | string) => {
+          const data = typeof chunk === 'string' ? Buffer.from(chunk) : chunk;
+          size += data.length;
+          chunks.push(data);
+          if (size >= 32768) {
+            response.destroy();
+            finish(Buffer.concat(chunks).toString('utf8'));
+          }
+        });
+        response.on('end', () => finish(Buffer.concat(chunks).toString('utf8')));
+        response.on('error', () => finish(undefined));
+      }
+    );
+    req.on('timeout', () => {
+      req.destroy();
+      resolve(undefined);
+    });
+    req.on('error', () => resolve(undefined));
+    req.end();
+  });
+}
+
+async function isDirectoryListing(target: URL): Promise<boolean> {
+  const body = await readStart(target);
+  return typeof body === 'string' && body.includes('listing directory');
+}
+
+async function pickHtmlPage(originUrl: URL): Promise<URL | undefined> {
+  const files = await vscode.workspace.findFiles('**/*.html', '**/node_modules/**');
+  const items: vscode.QuickPickItem[] = [];
+  for (const file of files) {
+    const relative = workspaceRelativePath(file);
+    if (relative) {
+      items.push({ label: relative });
+    }
+  }
+  items.sort((left, right) => left.label.localeCompare(right.label));
+  if (items.length === 0) {
+    await vscode.window.showErrorMessage('BeeLadybug found no HTML files in the workspace.');
+    return undefined;
+  }
+  const picked = await vscode.window.showQuickPick(items, {
+    title: 'BeeLadybug',
+    placeHolder: 'Choose an HTML page to inspect'
+  });
+  if (!picked) {
+    return undefined;
+  }
+  const target = urlWithRelativePath(originUrl.origin, picked.label);
+  await saveTargetUrl(target);
+  return target;
+}
+
+function workspaceRelativePath(uri: vscode.Uri): string | undefined {
+  const folder = vscode.workspace.getWorkspaceFolder(uri);
+  if (!folder) {
+    return undefined;
+  }
+  const relative = vscode.workspace.asRelativePath(uri, false);
+  if (!relative || relative === uri.fsPath) {
+    return undefined;
+  }
+  return relative.split(/[/\\]/).filter((segment) => segment.length > 0).join('/');
+}
+
+async function acceptOrPick(previous: URL | undefined, reachable: URL): Promise<URL | undefined> {
+  await rememberTarget(previous, reachable);
+  if (!(await isDirectoryListing(reachable))) {
+    return reachable;
+  }
+  return pickHtmlPage(reachable);
+}
+
 async function requestTargetUrl(): Promise<URL | undefined> {
   const configured = readConfiguredTarget();
   const found = await firstReachable(configured);
   if (found) {
-    await rememberTarget(configured, found);
-    return found;
+    return acceptOrPick(configured, found);
   }
   let suggested = configured;
   for (;;) {
@@ -223,8 +369,7 @@ async function requestTargetUrl(): Promise<URL | undefined> {
     }
     const reachable = await firstReachable(parsed);
     if (reachable) {
-      await rememberTarget(parsed, reachable);
-      return reachable;
+      return acceptOrPick(parsed, reachable);
     }
     suggested = parsed;
   }
