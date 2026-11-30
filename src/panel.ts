@@ -159,31 +159,75 @@ function canConnect(target: URL): Promise<boolean> {
   });
 }
 
+function isLocalHost(hostname: string): boolean {
+  return hostname === '127.0.0.1' || hostname === 'localhost';
+}
+
+function candidateUrls(start: URL): URL[] {
+  const urls = [start];
+  const port = Number(start.port);
+  if (!isLocalHost(start.hostname) || !Number.isInteger(port) || port <= 0) {
+    return urls;
+  }
+  const last = Math.min(port + 15, 65535);
+  for (let next = port + 1; next <= last; next++) {
+    const url = new URL(start.href);
+    url.port = String(next);
+    urls.push(url);
+  }
+  return urls;
+}
+
+async function firstReachable(start: URL | undefined): Promise<URL | undefined> {
+  if (!start) {
+    return undefined;
+  }
+  for (const candidate of candidateUrls(start)) {
+    if (await canConnect(candidate)) {
+      return candidate;
+    }
+  }
+  return undefined;
+}
+
+async function rememberTarget(previous: URL | undefined, chosen: URL): Promise<void> {
+  if (!previous || previous.href !== chosen.href) {
+    await saveTargetUrl(chosen);
+  }
+}
+
 async function requestTargetUrl(): Promise<URL | undefined> {
   const configured = readConfiguredTarget();
-  if (configured && (await canConnect(configured))) {
-    return configured;
+  const found = await firstReachable(configured);
+  if (found) {
+    await rememberTarget(configured, found);
+    return found;
   }
-  const entered = await vscode.window.showInputBox({
-    title: 'BeeLadybug',
-    prompt: configured
-      ? 'Could not connect. Enter the URL of the page to inspect.'
-      : 'URL of the page to inspect',
-    value: configured?.href ?? '',
-    ignoreFocusOut: true,
-    validateInput(value: string): string | undefined {
-      return parseHttpUrl(value.trim()) ? undefined : 'Enter an absolute http or https URL.';
+  let suggested = configured;
+  for (;;) {
+    const entered = await vscode.window.showInputBox({
+      title: 'BeeLadybug',
+      prompt: 'Could not connect. Enter the URL of the page to inspect.',
+      value: suggested?.href ?? '',
+      ignoreFocusOut: true,
+      validateInput(value: string): string | undefined {
+        return parseHttpUrl(value.trim()) ? undefined : 'Enter an absolute http or https URL.';
+      }
+    });
+    if (entered === undefined) {
+      return undefined;
     }
-  });
-  if (!entered) {
-    return undefined;
+    const parsed = parseHttpUrl(entered.trim());
+    if (!parsed) {
+      return undefined;
+    }
+    const reachable = await firstReachable(parsed);
+    if (reachable) {
+      await rememberTarget(parsed, reachable);
+      return reachable;
+    }
+    suggested = parsed;
   }
-  const parsed = parseHttpUrl(entered.trim());
-  if (!parsed) {
-    return undefined;
-  }
-  await saveTargetUrl(parsed);
-  return parsed;
 }
 
 function parseHttpUrl(value: string): URL | undefined {
