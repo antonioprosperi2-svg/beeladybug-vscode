@@ -14,30 +14,15 @@
   ],
   "main": "./out/src/extension.js",
   "activationEvents": [
-    "onCommand:beeladybug.openInspector",
-    "onCommand:beeladybug.openCurrentFile"
+    "onCommand:beeladybug.openInspector"
   ],
   "contributes": {
     "commands": [
       {
         "command": "beeladybug.openInspector",
-        "title": "BeeLadybug: Open Inspector"
-      },
-      {
-        "command": "beeladybug.openCurrentFile",
-        "title": "BeeLadybug: Open Current File"
+        "title": "BeeLadybug: Open"
       }
-    ],
-    "configuration": {
-      "title": "BeeLadybug",
-      "properties": {
-        "beeladybug.targetUrl": {
-          "type": "string",
-          "default": "http://127.0.0.1:5500",
-          "description": "URL of the page to inspect. Live Server may use a port other than 5500."
-        }
-      }
-    }
+    ]
   },
   "scripts": {
     "compile": "tsc -p ./",

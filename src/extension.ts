@@ -1,14 +1,11 @@
 import * as vscode from 'vscode';
-import { openCurrentFile, openInspector } from './panel';
+import { openInspector } from './panel';
 
 export function activate(context: vscode.ExtensionContext): void {
   const open = vscode.commands.registerCommand('beeladybug.openInspector', () => {
-    return openInspector(context.extensionUri);
+    return openInspector(context);
   });
-  const openFile = vscode.commands.registerCommand('beeladybug.openCurrentFile', () => {
-    return openCurrentFile(context.extensionUri);
-  });
-  context.subscriptions.push(open, openFile);
+  context.subscriptions.push(open);
 }
 
 export function deactivate(): void {

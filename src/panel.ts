@@ -6,47 +6,25 @@ import { join } from 'node:path';
 import * as vscode from 'vscode';
 import { startInspectorProxy, type InspectorProxy } from './proxy';
 
-const TARGET_SETTING = 'targetUrl';
 const VIEW_TYPE = 'beeladybug.inspector';
+const LAST_INPUT_KEY = 'beeladybug.lastInput';
+const PAGE_PORTS = [5500, 5501, 5502, 5503, 5504, 5505, 5506, 5507, 5508, 5509, 5510, 3000, 5173, 8000, 8080];
 
 let promptBusy = false;
 
-export async function openInspector(extensionUri: vscode.Uri): Promise<void> {
+export async function openInspector(context: vscode.ExtensionContext): Promise<void> {
   if (promptBusy) {
     return;
   }
   promptBusy = true;
   try {
-    const target = await requestTargetUrl();
+    const target = await requestTargetUrl(context);
     if (!target) {
       return;
     }
-    InspectorPanel.open(extensionUri, target);
-  } finally {
-    promptBusy = false;
-  }
-}
-
-export async function openCurrentFile(extensionUri: vscode.Uri): Promise<void> {
-  if (promptBusy) {
-    return;
-  }
-  promptBusy = true;
-  try {
-    const relative = currentHtmlRelative();
-    if (!relative) {
-      await vscode.window.showInformationMessage('Open an HTML file to inspect it with BeeLadybug.');
-      return;
-    }
-    const configured = readConfiguredTarget();
-    const found = await firstReachable(configured);
-    if (!found) {
-      await vscode.window.showErrorMessage('BeeLadybug could not connect to the page URL.');
-      return;
-    }
-    const target = urlWithRelativePath(found.origin, relative);
-    await saveTargetUrl(target);
-    InspectorPanel.open(extensionUri, target);
+    InspectorPanel.open(context.extensionUri, target);
+  } catch (error) {
+    await report(errorText(error));
   } finally {
     promptBusy = false;
   }
@@ -144,235 +122,175 @@ function frameUrl(proxyOrigin: string, target: URL): string {
   return framed.href;
 }
 
-function readConfiguredTarget(): URL | undefined {
-  const value = vscode.workspace.getConfiguration('beeladybug').get<string>(TARGET_SETTING);
-  if (typeof value !== 'string' || value.trim() === '') {
-    return undefined;
-  }
-  return parseHttpUrl(value.trim());
-}
-
-async function saveTargetUrl(target: URL): Promise<void> {
-  await vscode.workspace
-    .getConfiguration('beeladybug')
-    .update(TARGET_SETTING, target.href, vscode.ConfigurationTarget.Global);
-}
-
-function canConnect(target: URL): Promise<boolean> {
-  const send = target.protocol === 'https:' ? httpsRequest : httpRequest;
-  return new Promise((resolve) => {
-    const req = send(
-      {
-        protocol: target.protocol,
-        hostname: target.hostname,
-        port: target.port === '' ? undefined : target.port,
-        method: 'GET',
-        path: `${target.pathname}${target.search}`,
-        timeout: 3000
-      },
-      (response) => {
-        response.resume();
-        resolve(true);
-      }
-    );
-    req.on('timeout', () => {
-      req.destroy();
-      resolve(false);
-    });
-    req.on('error', () => resolve(false));
-    req.end();
-  });
-}
-
-function isLocalHost(hostname: string): boolean {
-  return hostname === '127.0.0.1' || hostname === 'localhost';
-}
-
-function candidateUrls(start: URL): URL[] {
-  const urls = [start];
-  const port = Number(start.port);
-  if (!isLocalHost(start.hostname) || !Number.isInteger(port) || port <= 0) {
-    return urls;
-  }
-  const last = Math.min(port + 15, 65535);
-  for (let next = port + 1; next <= last; next++) {
-    const url = new URL(start.href);
-    url.port = String(next);
-    urls.push(url);
-  }
-  return urls;
-}
-
-async function firstReachable(start: URL | undefined): Promise<URL | undefined> {
-  if (!start) {
-    return undefined;
-  }
-  for (const candidate of candidateUrls(start)) {
-    if (await canConnect(candidate)) {
-      return candidate;
-    }
-  }
-  return undefined;
-}
-
-async function rememberTarget(previous: URL | undefined, chosen: URL): Promise<void> {
-  if (!previous || previous.href !== chosen.href) {
-    await saveTargetUrl(chosen);
-  }
-}
-
-function currentHtmlRelative(): string | undefined {
-  const uri = vscode.window.activeTextEditor?.document.uri;
-  if (!uri) {
-    return undefined;
-  }
-  const lower = uri.path.toLowerCase();
-  if (!lower.endsWith('.html') && !lower.endsWith('.htm')) {
-    return undefined;
-  }
-  const folder = vscode.workspace.getWorkspaceFolder(uri);
-  if (!folder) {
-    return undefined;
-  }
-  const relative = vscode.workspace.asRelativePath(uri, false);
-  if (!relative || relative === uri.fsPath) {
-    return undefined;
-  }
-  return relative;
-}
-
-function urlWithRelativePath(origin: string, relative: string): URL {
-  const segments = relative.split(/[/\\]/).filter((segment) => segment.length > 0);
-  const path = segments.map((segment) => encodeURI(segment)).join('/');
-  return new URL(`${origin}/${path}`);
-}
-
-function readStart(target: URL): Promise<string | undefined> {
-  const send = target.protocol === 'https:' ? httpsRequest : httpRequest;
-  return new Promise((resolve) => {
-    const req = send(
-      {
-        protocol: target.protocol,
-        hostname: target.hostname,
-        port: target.port === '' ? undefined : target.port,
-        method: 'GET',
-        path: `${target.pathname}${target.search}`,
-        timeout: 3000
-      },
-      (response) => {
-        const chunks: Buffer[] = [];
-        let size = 0;
-        let settled = false;
-        const finish = (value: string | undefined): void => {
-          if (settled) {
-            return;
-          }
-          settled = true;
-          resolve(value);
-        };
-        response.on('data', (chunk: Buffer | string) => {
-          const data = typeof chunk === 'string' ? Buffer.from(chunk) : chunk;
-          size += data.length;
-          chunks.push(data);
-          if (size >= 32768) {
-            response.destroy();
-            finish(Buffer.concat(chunks).toString('utf8'));
-          }
-        });
-        response.on('end', () => finish(Buffer.concat(chunks).toString('utf8')));
-        response.on('error', () => finish(undefined));
-      }
-    );
-    req.on('timeout', () => {
-      req.destroy();
-      resolve(undefined);
-    });
-    req.on('error', () => resolve(undefined));
-    req.end();
-  });
-}
-
-async function isDirectoryListing(target: URL): Promise<boolean> {
-  const body = await readStart(target);
-  return typeof body === 'string' && body.includes('listing directory');
-}
-
-async function pickHtmlPage(originUrl: URL): Promise<URL | undefined> {
-  const files = await vscode.workspace.findFiles('**/*.html', '**/node_modules/**');
-  const items: vscode.QuickPickItem[] = [];
-  for (const file of files) {
-    const relative = workspaceRelativePath(file);
-    if (relative) {
-      items.push({ label: relative });
-    }
-  }
-  items.sort((left, right) => left.label.localeCompare(right.label));
-  if (items.length === 0) {
-    await vscode.window.showErrorMessage('BeeLadybug found no HTML files in the workspace.');
-    return undefined;
-  }
-  const picked = await vscode.window.showQuickPick(items, {
-    title: 'BeeLadybug',
-    placeHolder: 'Choose an HTML page to inspect'
-  });
-  if (!picked) {
-    return undefined;
-  }
-  const target = urlWithRelativePath(originUrl.origin, picked.label);
-  await saveTargetUrl(target);
-  return target;
-}
-
-function workspaceRelativePath(uri: vscode.Uri): string | undefined {
-  const folder = vscode.workspace.getWorkspaceFolder(uri);
-  if (!folder) {
-    return undefined;
-  }
-  const relative = vscode.workspace.asRelativePath(uri, false);
-  if (!relative || relative === uri.fsPath) {
-    return undefined;
-  }
-  return relative.split(/[/\\]/).filter((segment) => segment.length > 0).join('/');
-}
-
-async function acceptOrPick(previous: URL | undefined, reachable: URL): Promise<URL | undefined> {
-  await rememberTarget(previous, reachable);
-  if (!(await isDirectoryListing(reachable))) {
-    return reachable;
-  }
-  return pickHtmlPage(reachable);
-}
-
-async function requestTargetUrl(): Promise<URL | undefined> {
-  const configured = readConfiguredTarget();
-  const found = await firstReachable(configured);
-  if (found) {
-    return acceptOrPick(configured, found);
-  }
-  let suggested = configured;
+async function requestTargetUrl(context: vscode.ExtensionContext): Promise<URL | undefined> {
+  const stored = context.globalState.get<string>(LAST_INPUT_KEY);
+  let draft = typeof stored === 'string' ? stored : '';
   for (;;) {
     const entered = await vscode.window.showInputBox({
       title: 'BeeLadybug',
-      prompt: 'Could not connect. Enter the URL of the page to inspect.',
-      value: suggested?.href ?? '',
-      ignoreFocusOut: true,
-      validateInput(value: string): string | undefined {
-        return parseHttpUrl(value.trim()) ? undefined : 'Enter an absolute http or https URL.';
-      }
+      prompt: 'URL, port, host:port, or page path',
+      value: draft,
+      ignoreFocusOut: true
     });
     if (entered === undefined) {
       return undefined;
     }
-    const parsed = parseHttpUrl(entered.trim());
-    if (!parsed) {
-      return undefined;
+    const text = entered.trim();
+    if (text === '') {
+      continue;
     }
-    const reachable = await firstReachable(parsed);
-    if (reachable) {
-      return acceptOrPick(parsed, reachable);
+    draft = text;
+    try {
+      await context.globalState.update(LAST_INPUT_KEY, text);
+    } catch (error) {
+      await report(errorText(error));
     }
-    suggested = parsed;
+    try {
+      const target = await resolveInput(text);
+      if (!target) {
+        await report(`Pagina non trovata: ${text}`);
+        continue;
+      }
+      return target;
+    } catch (error) {
+      await report(errorText(error));
+    }
   }
+}
+
+async function resolveInput(text: string): Promise<URL | undefined> {
+  if (text.startsWith('http://') || text.startsWith('https://')) {
+    return requireUrl(text);
+  }
+  if (/^\d+$/.test(text)) {
+    return requireUrl(`http://127.0.0.1:${text}/`);
+  }
+  if (hasHostPort(text)) {
+    return requireUrl(`http://${text}`);
+  }
+  return probePages(text);
+}
+
+function requireUrl(value: string): URL {
+  const url = parseHttpUrl(value);
+  if (!url) {
+    throw new Error(`URL non valido: ${value}`);
+  }
+  return url;
+}
+
+function hasHostPort(text: string): boolean {
+  return /(?:^|\/\/)(?:\[[^\]]+\]|[A-Za-z0-9.-]+):\d{1,5}(?=$|[/?#])/.test(text);
+}
+
+async function probePages(text: string): Promise<URL | undefined> {
+  const relative = text.replace(/\\/g, '/').replace(/^\/+/, '');
+  const urls: URL[] = [];
+  for (const port of PAGE_PORTS) {
+    const url = parseHttpUrl(`http://127.0.0.1:${port}/${relative}`);
+    if (url) {
+      urls.push(url);
+    }
+  }
+  return firstStatus200(urls);
+}
+
+function firstStatus200(urls: URL[]): Promise<URL | undefined> {
+  if (urls.length === 0) {
+    return Promise.resolve(undefined);
+  }
+  return new Promise((resolve) => {
+    let pending = urls.length;
+    let settled = false;
+    const stops: Array<() => void> = [];
+    const finish = (value: URL | undefined): void => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      for (const stop of stops) {
+        stop();
+      }
+      resolve(value);
+    };
+    for (const url of urls) {
+      stops.push(
+        watch(url, (found) => {
+          finish(found);
+        }, () => {
+          pending -= 1;
+          if (pending <= 0) {
+            finish(undefined);
+          }
+        })
+      );
+    }
+  });
+}
+
+function watch(url: URL, hit: (found: URL) => void, miss: () => void): () => void {
+  let closed = false;
+  const lose = (): void => {
+    if (closed) {
+      return;
+    }
+    closed = true;
+    miss();
+  };
+  const win = (): void => {
+    if (closed) {
+      return;
+    }
+    closed = true;
+    hit(url);
+  };
+  let req: ReturnType<typeof httpRequest>;
+  try {
+    req = requestFor(url)(
+      {
+        protocol: url.protocol,
+        hostname: url.hostname,
+        port: url.port === '' ? undefined : url.port,
+        method: 'GET',
+        path: `${url.pathname}${url.search}`,
+        timeout: 500
+      },
+      (response) => {
+        response.resume();
+        if (response.statusCode === 200) {
+          win();
+        } else {
+          lose();
+        }
+      }
+    );
+  } catch {
+    lose();
+    return () => undefined;
+  }
+  req.on('timeout', () => {
+    req.destroy();
+    lose();
+  });
+  req.on('error', () => {
+    lose();
+  });
+  try {
+    req.end();
+  } catch {
+    lose();
+  }
+  return () => {
+    try {
+      req.destroy();
+    } catch {
+      // The socket is already closed.
+    }
+  };
+}
+
+function requestFor(target: URL): typeof httpRequest {
+  return target.protocol === 'https:' ? httpsRequest : httpRequest;
 }
 
 function parseHttpUrl(value: string): URL | undefined {
@@ -392,6 +310,18 @@ function parseHttpUrl(value: string): URL | undefined {
     return undefined;
   }
   return url;
+}
+
+async function report(message: string): Promise<void> {
+  try {
+    await vscode.window.showErrorMessage(message);
+  } catch {
+    // Keep the input box available on the next turn.
+  }
+}
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }
 
 function renderDocument(input: { csp: string; nonce: string; frameSrc: string }): string {
